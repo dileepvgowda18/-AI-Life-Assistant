@@ -16,3 +16,21 @@ local.properties
 *.keystore
 google-services.json
 secrets.properties
+
+# Python backend
+backend/.venv/
+backend/venv/
+backend/.env
+backend/**/__pycache__/
+backend/**/*.py[cod]
+backend/.pytest_cache/
+backend/*.log
+backend/secrets.json
+backend/*secret*
+backend/*credentials*
+backend/*key*.txt
+backend/*credentials*.json
+backend/*service-account*.json
+backend/**/*.pem
+backend/**/*.key
+backend/**/*.p12
