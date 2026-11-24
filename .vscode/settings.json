@@ -12,5 +12,6 @@
     "texttospeech",
     "tts",
     "utteranceprogresslistener"
-  ]
+  ],
+  "python.terminal.useEnvFile": true
 }

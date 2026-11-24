@@ -1,7 +1,10 @@
 package com.ailifeassistant.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.util.Log
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -77,6 +80,10 @@ private fun speechErrorMessage(errorCode: Int): String =
             "The speech recognition service had an error."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
             "No speech detected. Tap the microphone and speak again."
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+            "The selected language is not supported by speech recognition."
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+            "The selected language is unavailable. Install or select another language."
         else -> "Speech recognition failed with error code $errorCode."
     }
 
@@ -92,6 +99,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+private const val VOICE_LOG_TAG = "AILifeAssistantVoice"
 
 @Composable
 fun AssistantHomeScreen() {
@@ -110,6 +119,7 @@ fun AssistantHomeScreen() {
     var isSpeaking by remember { mutableStateOf(false) }
     var startListeningAfterPermission by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var fallbackAttempted by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val backendRepository = remember { BackendRepository() }
 
@@ -123,7 +133,13 @@ fun AssistantHomeScreen() {
     )
 
     val speechRecognizer = remember(context) {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+        val available = SpeechRecognizer.isRecognitionAvailable(context)
+        Log.i(
+            VOICE_LOG_TAG,
+            "SpeechRecognizer available=$available package=" +
+                context.packageName
+        )
+        if (available) {
             SpeechRecognizer.createSpeechRecognizer(context)
         } else {
             null
@@ -139,6 +155,165 @@ fun AssistantHomeScreen() {
         }
     }
 
+    fun sendRecognizedMessage(recognizedText: String) {
+        val sentMessage = recognizedText.trim()
+        if (sentMessage.isBlank()) {
+            response = "Please speak a message first."
+            return
+        }
+        if (isLoading) return
+
+        isLoading = true
+        response = "Thinking..."
+        coroutineScope.launch {
+            val result = backendRepository.sendMessage(sentMessage)
+            isLoading = false
+            response = when (result) {
+                is ChatResult.Success -> result.response
+                is ChatResult.Failure -> result.message
+            }
+            if (result is ChatResult.Success) {
+                message = ""
+            }
+        }
+    }
+
+    val googleSpeechFallbackLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        fallbackAttempted = false
+        isListening = false
+        isProcessing = false
+        val extras = result.data?.extras
+        val extraKeys = extras?.keySet()?.joinToString(separator = ",").orEmpty()
+
+        Log.i(
+            VOICE_LOG_TAG,
+            "Google fallback result: resultCode=${result.resultCode}, " +
+                "intentData=${result.data != null}, extrasAvailable=${extras != null}, " +
+                "extraKeys=$extraKeys"
+        )
+
+        if (result.resultCode != Activity.RESULT_OK) {
+            voiceStatus = if (result.resultCode == Activity.RESULT_CANCELED) {
+                "Voice input was cancelled."
+            } else {
+                "Voice input ended without a result (code ${result.resultCode})."
+            }
+            Log.w(
+                VOICE_LOG_TAG,
+                "Google speech fallback did not return OK; resultCode=${result.resultCode}"
+            )
+            return@rememberLauncherForActivityResult
+        }
+
+        val recognizedResults =
+            result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?: extras?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS)
+                .orEmpty()
+        val fallbackText = recognizedResults.firstOrNull().orEmpty()
+
+        Log.i(
+            VOICE_LOG_TAG,
+            "Google fallback transcript result: resultCount=${recognizedResults.size}, " +
+                "transcriptLength=${fallbackText.length}"
+        )
+        if (fallbackText.isBlank()) {
+            voiceStatus = "No speech was recognized. Please try again."
+        } else {
+            message = fallbackText
+            voiceStatus = "Recognized: $fallbackText"
+            sendRecognizedMessage(fallbackText)
+        }
+    }
+
+    fun launchGoogleSpeechFallback(reason: String) {
+        if (fallbackAttempted) {
+            Log.w(
+                VOICE_LOG_TAG,
+                "Fallback suppressed because it was already attempted; reason=$reason"
+            )
+            return
+        }
+
+        val fallbackIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLanguage.localeTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, selectedLanguage.localeTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to AI Life Assistant")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+
+        val resolvedActivities =
+            context.packageManager.queryIntentActivities(fallbackIntent, 0)
+        val resolvedPackages =
+            resolvedActivities.joinToString { resolveInfo ->
+                "${resolveInfo.activityInfo.packageName}/${resolveInfo.activityInfo.name}"
+            }
+        val defaultResolve =
+            context.packageManager.resolveActivity(fallbackIntent, 0)
+        Log.i(
+            VOICE_LOG_TAG,
+            "Fallback resolution reason=$reason locale=${selectedLanguage.localeTag} " +
+                "resolvedCount=${resolvedActivities.size} matches=$resolvedPackages " +
+                "default=${defaultResolve?.activityInfo?.packageName}/${defaultResolve?.activityInfo?.name}"
+        )
+
+        if (resolvedActivities.isEmpty() && defaultResolve == null) {
+            isListening = false
+            isProcessing = false
+            voiceStatus =
+                "Speech recognition interface is unavailable. Update Google app or Google Voice services."
+            Log.e(
+                VOICE_LOG_TAG,
+                "No ACTION_RECOGNIZE_SPEECH activity is visible; " +
+                    "resolvedCount=0 matches=$resolvedPackages"
+            )
+            return
+        }
+
+        fallbackAttempted = true
+        isListening = false
+        isProcessing = false
+        voiceStatus = "Opening Google voice input..."
+        Log.i(
+            VOICE_LOG_TAG,
+            "Speech fallback launch: locale=${selectedLanguage.localeTag}, reason=$reason, " +
+                "defaultPackage=${defaultResolve?.activityInfo?.packageName}"
+        )
+        try {
+            googleSpeechFallbackLauncher.launch(fallbackIntent)
+        } catch (exception: ActivityNotFoundException) {
+            fallbackAttempted = false
+            isListening = false
+            isProcessing = false
+            voiceStatus =
+                "The voice recognition interface could not be opened. Update Google Voice services."
+            Log.e(
+                VOICE_LOG_TAG,
+                "Speech fallback launch failed with ActivityNotFoundException",
+                exception
+            )
+        } catch (exception: Exception) {
+            fallbackAttempted = false
+            isListening = false
+            isProcessing = false
+            voiceStatus =
+                "Unable to open voice recognition: ${exception.javaClass.simpleName}"
+            Log.e(
+                VOICE_LOG_TAG,
+                "Speech fallback launch failed; exception=${exception.javaClass.simpleName}",
+                exception
+            )
+        }
+    }
+
     DisposableEffect(speechRecognizer, textToSpeech, lifecycleOwner) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
@@ -146,6 +321,12 @@ fun AssistantHomeScreen() {
                 textToSpeech.stop()
                 isListening = false
                 isProcessing = false
+            }
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+                textToSpeech.stop()
+                textToSpeech.shutdown()
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -162,30 +343,53 @@ fun AssistantHomeScreen() {
     DisposableEffect(speechRecognizer) {
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                Log.i(
+                    VOICE_LOG_TAG,
+                    "Recognition ready for locale=${selectedLanguage.localeTag}"
+                )
                 isListening = true
                 isProcessing = false
                 voiceStatus = "Listening..."
             }
 
             override fun onBeginningOfSpeech() {
+                Log.i(VOICE_LOG_TAG, "Beginning of speech")
                 isListening = true
                 voiceStatus = "Listening..."
             }
 
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                Log.v(VOICE_LOG_TAG, "Microphone RMS=$rmsdB")
+            }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
+                Log.i(VOICE_LOG_TAG, "End of speech")
                 isListening = false
                 isProcessing = true
                 voiceStatus = "Processing speech..."
             }
 
             override fun onError(error: Int) {
+                Log.e(
+                    VOICE_LOG_TAG,
+                    "Recognition error=$error (${speechErrorMessage(error)}) " +
+                        "locale=${selectedLanguage.localeTag}"
+                )
                 isListening = false
                 isProcessing = false
-                voiceStatus = speechErrorMessage(error)
+                voiceStatus = "${speechErrorMessage(error)} (Android error $error)"
+                when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                    SpeechRecognizer.ERROR_CLIENT,
+                    SpeechRecognizer.ERROR_AUDIO,
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                        launchGoogleSpeechFallback("error=$error")
+                    }
+                }
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -195,6 +399,11 @@ fun AssistantHomeScreen() {
                     partialResults
                         ?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS)
                         ?.firstOrNull()
+                Log.i(
+                    VOICE_LOG_TAG,
+                    "Partial results count=${partialResults?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS)?.size ?: 0} " +
+                        "textLength=${partialText?.length ?: 0}"
+                )
                 if (!partialText.isNullOrBlank()) {
                     message = partialText
                     isProcessing = true
@@ -203,16 +412,23 @@ fun AssistantHomeScreen() {
             }
 
             override fun onResults(results: Bundle?) {
-                val recognizedText =
-                    results
-                        ?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS)
-                        ?.firstOrNull()
-                        ?: ""
+                val recognizedResults =
+                    results?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS).orEmpty()
+                val recognizedText = recognizedResults.firstOrNull().orEmpty()
+                Log.i(
+                    VOICE_LOG_TAG,
+                    "Final recognition results=${recognizedResults.size} " +
+                        "textLength=${recognizedText.length} " +
+                        "locale=${selectedLanguage.localeTag}"
+                )
                 if (recognizedText.isNotBlank()) {
                     message = recognizedText
                     voiceStatus = "Recognized: $recognizedText"
+                    sendRecognizedMessage(recognizedText)
                 } else {
-                    voiceStatus = "No speech was recognized. Please try again."
+                    voiceStatus =
+                        "No speech was recognized. Please try again. (empty Android result bundle)"
+                    launchGoogleSpeechFallback("empty-results")
                 }
                 isListening = false
                 isProcessing = false
@@ -269,11 +485,23 @@ fun AssistantHomeScreen() {
     }
 
     val startListening: () -> Unit = {
-        if (speechRecognizer == null) {
+        fallbackAttempted = false
+        val available = SpeechRecognizer.isRecognitionAvailable(context)
+        val locale = Locale.forLanguageTag(selectedLanguage.localeTag)
+        Log.i(
+            VOICE_LOG_TAG,
+            "Starting SpeechRecognizer available=$available " +
+                "selected=${selectedLanguage.name}/${selectedLanguage.localeTag} " +
+                "resolvedLocale=${locale.toLanguageTag()}"
+        )
+        if (!available) {
             isListening = false
             isProcessing = false
-            voiceStatus =
-                "Speech recognition is unavailable on this device. Check Google Voice services."
+            launchGoogleSpeechFallback("recognizer-unavailable")
+        } else if (speechRecognizer == null) {
+            isListening = false
+            isProcessing = false
+            launchGoogleSpeechFallback("recognizer-create-failed")
         } else {
             val recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
@@ -281,16 +509,28 @@ fun AssistantHomeScreen() {
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLanguage.localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, selectedLanguage.localeTag)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             try {
                 speechRecognizer.cancel()
                 speechRecognizer.startListening(recognizerIntent)
+                Log.i(
+                    VOICE_LOG_TAG,
+                    "SpeechRecognizer.startListening succeeded locale=${selectedLanguage.localeTag}"
+                )
             } catch (exception: Exception) {
+                Log.e(
+                    VOICE_LOG_TAG,
+                    "SpeechRecognizer.startListening threw ${exception.javaClass.simpleName}: " +
+                        "${exception.message}",
+                    exception
+                )
                 isListening = false
                 isProcessing = false
-                voiceStatus = "Unable to start voice recognition: ${exception.message}"
+                launchGoogleSpeechFallback("startException=${exception.javaClass.simpleName}")
             }
         }
     }
@@ -299,8 +539,10 @@ fun AssistantHomeScreen() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            Log.i(VOICE_LOG_TAG, "RECORD_AUDIO permission granted")
             startListeningAfterPermission = true
         } else {
+            Log.w(VOICE_LOG_TAG, "RECORD_AUDIO permission denied")
             isListening = false
             isProcessing = false
             voiceStatus =
@@ -316,6 +558,10 @@ fun AssistantHomeScreen() {
     }
 
     LaunchedEffect(selectedLanguage) {
+        Log.i(
+            VOICE_LOG_TAG,
+            "Language selection changed selected=${selectedLanguage.name}/${selectedLanguage.localeTag}"
+        )
         voiceStatus = "Voice language changed to ${selectedLanguage.name}"
         if (ttsReady) {
             val result =
@@ -421,14 +667,21 @@ fun AssistantHomeScreen() {
                             .align(Alignment.CenterHorizontally)
                             .background(Color.White, CircleShape)
                             .clickable {
-                                if (ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    startListening()
+                                if (isListening || isProcessing) {
+                                    speechRecognizer?.cancel()
+                                    isListening = false
+                                    isProcessing = false
+                                    voiceStatus = "Listening stopped."
                                 } else {
-                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    if (ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        startListening()
+                                    } else {
+                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center
