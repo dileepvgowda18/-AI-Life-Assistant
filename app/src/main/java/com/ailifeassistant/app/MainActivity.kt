@@ -19,12 +19,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -587,6 +586,8 @@ fun AssistantHomeScreen() {
                 .fillMaxSize()
                 .padding(padding)
                 .padding(20.dp)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
         ) {
 
             Text(
@@ -852,46 +853,46 @@ fun AssistantHomeScreen() {
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(actions) { action ->
-
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(90.dp)
-                            .clickable {
-                                response = "${action.first} feature is coming soon!"
-                            },
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(
+            actions.chunked(2).forEach { rowActions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowActions.forEach { action ->
+                        Card(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .weight(1f)
+                                .height(90.dp)
+                                .clickable {
+                                    response = "${action.first} feature is coming soon!"
+                                },
+                            shape = RoundedCornerShape(16.dp)
                         ) {
-                            Icon(
-                                imageVector = action.second,
-                                contentDescription = action.first,
-                                tint = Color(0xFF2563EB),
-                                modifier = Modifier.size(28.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = action.second,
+                                    contentDescription = action.first,
+                                    tint = Color(0xFF2563EB),
+                                    modifier = Modifier.size(28.dp)
+                                )
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
 
-                            Text(
-                                text = action.first,
-                                fontWeight = FontWeight.Medium
-                            )
+                                Text(
+                                    text = action.first,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }
