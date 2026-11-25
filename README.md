@@ -1,4 +1,4 @@
-# AI Life Assistant
+# AI Life Assistant.
 
 AI Life Assistant is an Android application with an optional Python Flask backend that provides Gemini-powered text chat and an Android-first voice experience.
 
