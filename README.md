@@ -9,7 +9,7 @@ The app provides a personal assistant dashboard with text chat, microphone contr
 ## Features
 
 ### Implemented
-
+  working-
 - Gemini-powered text chat through the Flask backend
 - Android voice input
 - English, Hindi, Kannada, Tamil, Telugu, and Malayalam language selection
